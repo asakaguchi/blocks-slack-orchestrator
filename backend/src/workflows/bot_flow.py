@@ -96,24 +96,25 @@ class BotWorkflow:
             # 2. MCPツール実行
             tool_results_data = await self._execute_mcp_tools(validated_tool_calls)
 
-            # 2-1. MCPレスポンスの整形（前段LLMとMCPのリトライ回数を含める）
-            # 注: 後段LLMのリトライ回数は後段LLM実行後に確定するため、まだ含めない
+            # 2-1. MCPレスポンスの整形
+            # 注: vertex_back_retry_count は初期値0として含める
+            # 後段LLMはこのフィールドを認識できる（初期値0として）
             formatted_context = format_mcp_results(
                 tool_results_data["results"],
                 mcp_retry_count=tool_results_data["mcp_retry_count"],
                 vertex_front_retry_count=self.vertex_ai_client.front_retry_count,
+                vertex_back_retry_count=0,  # 初期値として0を設定
             )
 
             # 3. 後段LLM：応答生成
-            # context_jsonには前段までのリトライ情報が含まれる
+            # context_jsonには vertex_back_retry_count: 0 が含まれる
             context_json = json.dumps(formatted_context, ensure_ascii=False, indent=2)
             back_prompt = create_back_prompt(user_message, context_json)
             response_text = await self.vertex_ai_client.call_back_llm(back_prompt)
 
-            # 後段LLMのリトライ回数を追加（監視・ログ用）
-            # 注: 後段LLM実行後に確定するため、後段LLM自身のプロンプトには含まれない
-            # 仕様の「後段LLMや監視で利用」は、前段リトライ情報を後段LLMが利用し、
-            # 後段リトライ情報は監視で利用することを意味すると解釈
+            # 後段LLMのリトライ回数を実際の値で更新（監視・ログ用）
+            # 注: formatted_context は既にシリアライズ済みなので、
+            # この更新は後段LLMには渡らないが、監視/ログで利用可能
             formatted_context["summary"]["vertex_back_retry_count"] = (
                 self.vertex_ai_client.back_retry_count
             )
