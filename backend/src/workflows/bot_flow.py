@@ -12,7 +12,7 @@ from typing import Any
 
 from src.mcp.client import MCPClient
 from src.slack.client import SlackClient
-from src.vertex_ai.client import VertexAIClient
+from src.vertex_ai.client import MAX_RETRIES, RETRY_DELAY, VertexAIClient
 from src.vertex_ai.prompts import create_back_prompt, create_front_prompt
 from src.workflows.formatters import format_mcp_results
 from src.workflows.validators import (
@@ -99,12 +99,13 @@ class BotWorkflow:
 
             # 2-1. 後段LLMをリトライ付きで実行し、リトライ回数を把握
             # 注: リトライ完了後に確定したリトライ回数を含めて context を生成する必要があるため、
-            # ここでまず後段LLMを実行してリトライ回数を確定させる
+            # ワークフローレベルでリトライを制御し、各試行で最新のリトライ回数を含めて
+            # context を再生成する
             back_retry_count = 0
             response_text = None
 
             # 後段LLM呼び出し（リトライ付き）
-            for attempt in range(3):  # MAX_RETRIES + 1
+            for attempt in range(MAX_RETRIES + 1):
                 try:
                     # 現時点のリトライ回数を含めて context を生成
                     formatted_context = format_mcp_results(
@@ -117,16 +118,19 @@ class BotWorkflow:
                     context_json = json.dumps(formatted_context, ensure_ascii=False, indent=2)
                     back_prompt = create_back_prompt(user_message, context_json)
 
-                    # リトライなしで後段LLMを呼び出す（リトライは外側で制御）
-                    response_text = await self.vertex_ai_client._do_call_back_llm(back_prompt)
+                    # 公開APIを使用してリトライなしで後段LLMを呼び出す
+                    # current_retry_count を渡すことで VertexAIClient のカウンタも更新される
+                    response_text = await self.vertex_ai_client.call_back_llm_without_retry(
+                        back_prompt, current_retry_count=back_retry_count
+                    )
                     break  # 成功したらループを抜ける
 
                 except Exception as e:
-                    logger.error(f"後段LLM呼び出し失敗 (試行 {attempt + 1}/3): {e}")
-                    if attempt < 2:  # まだリトライ可能
+                    logger.error(f"後段LLM呼び出し失敗 (試行 {attempt + 1}/{MAX_RETRIES + 1}): {e}")
+                    if attempt < MAX_RETRIES:  # まだリトライ可能
                         back_retry_count += 1
-                        logger.info(f"リトライします ({attempt + 1}/2)")
-                        await asyncio.sleep(1.0)
+                        logger.info(f"リトライします ({attempt + 1}/{MAX_RETRIES})")
+                        await asyncio.sleep(RETRY_DELAY)
                         continue
                     # 最終試行でも失敗
                     response_text = None

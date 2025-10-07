@@ -181,3 +181,25 @@ class VertexAIClient:
             retry_counter=self._back_retry_counter,
             operation_name="後段LLM呼び出し",
         )
+
+    async def call_back_llm_without_retry(self, prompt: str, current_retry_count: int = 0) -> str:
+        """後段LLM（応答生成）をリトライなしで呼び出す.
+
+        このメソッドはワークフローレベルでリトライを制御する場合に使用する。
+        リトライ回数を引数で受け取り、内部カウンタを更新する。
+
+        Args:
+            prompt: プロンプト
+            current_retry_count: 現在のリトライ回数（ワークフロー側で管理）
+
+        Returns:
+            str: LLMレスポンス（テキスト）
+
+        Raises:
+            ValueError: レスポンスが空の場合
+            Exception: LLM呼び出しに失敗した場合
+        """
+        # リトライ回数を更新
+        self._back_retry_counter[0] = current_retry_count
+        # リトライなしで実行
+        return await self._do_call_back_llm(prompt)
