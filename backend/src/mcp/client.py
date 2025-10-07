@@ -1,0 +1,187 @@
+"""MCPクライアントモジュール.
+
+MCP ServerへHTTP APIでアクセスし、ツール呼び出しを行う。
+"""
+
+from __future__ import annotations
+
+import logging
+from typing import Any
+
+import httpx
+
+from src.utils.retry import async_retry
+
+logger = logging.getLogger(__name__)
+
+# リトライ設定
+MAX_RETRIES = 2
+RETRY_DELAY = 1.0  # 秒
+
+
+class MCPClient:
+    """MCPクライアントクラス."""
+
+    def __init__(
+        self,
+        endpoint: str,
+        bearer_token: str | None = None,
+        timeout: float = 30.0,
+    ) -> None:
+        """初期化.
+
+        Args:
+            endpoint: MCPサーバーのエンドポイントURL
+            bearer_token: Bearer認証トークン（オプション）
+            timeout: タイムアウト時間（秒）
+        """
+        self.endpoint = endpoint.rstrip("/")
+        self.bearer_token = bearer_token
+        self.timeout = timeout
+        self.session_id: str | None = None
+        self._retry_counter = [0]  # リトライ回数を記録（リスト参照渡し用）
+
+    @property
+    def retry_count(self) -> int:
+        """リトライ回数を取得する.
+
+        Returns:
+            int: リトライ回数
+        """
+        return self._retry_counter[0]
+
+    def _get_headers(self) -> dict[str, str]:
+        """HTTPヘッダーを取得する.
+
+        Returns:
+            dict[str, str]: HTTPヘッダー
+        """
+        headers = {"Content-Type": "application/json"}
+        if self.bearer_token:
+            headers["Authorization"] = f"Bearer {self.bearer_token}"
+        return headers
+
+    async def _do_initialize(self) -> bool:
+        """MCPセッション初期化の実処理.
+
+        Returns:
+            bool: 成功時True、失敗時False
+        """
+        async with httpx.AsyncClient(timeout=self.timeout) as client:
+            response = await client.post(
+                f"{self.endpoint}/initialize",
+                headers=self._get_headers(),
+                json={},
+            )
+            response.raise_for_status()
+            data = response.json()
+            self.session_id = data.get("sessionId")
+            logger.info(
+                "MCPセッション初期化成功",
+                extra={"session_id": self.session_id},
+            )
+            return True
+
+    async def initialize(self) -> bool:
+        """MCPセッションを初期化する.
+
+        Returns:
+            bool: 成功時True、失敗時False
+        """
+        result = await async_retry(
+            self._do_initialize,
+            max_retries=MAX_RETRIES,
+            retry_delay=RETRY_DELAY,
+            retry_counter=self._retry_counter,
+            operation_name="MCPセッション初期化",
+        )
+        return result if result is not None else False
+
+    async def _do_call_tool(
+        self,
+        tool_name: str,
+        arguments: dict[str, Any],
+    ) -> dict[str, Any] | None:
+        """MCPツール呼び出しの実処理.
+
+        Args:
+            tool_name: ツール名
+            arguments: ツール引数
+
+        Returns:
+            dict[str, Any] | None: ツール実行結果、失敗時はNone
+        """
+        async with httpx.AsyncClient(timeout=self.timeout) as client:
+            response = await client.post(
+                f"{self.endpoint}/call_tool",
+                headers=self._get_headers(),
+                json={
+                    "sessionId": self.session_id,
+                    "tool": tool_name,
+                    "arguments": arguments,
+                },
+            )
+            response.raise_for_status()
+            data = response.json()
+            logger.info(
+                "MCPツール呼び出し成功",
+                extra={"tool": tool_name, "arguments": arguments},
+            )
+            # dataは辞書型であることを想定
+            result: dict[str, Any] = data if isinstance(data, dict) else {"data": data}
+            return result
+
+    async def call_tool(
+        self,
+        tool_name: str,
+        arguments: dict[str, Any],
+    ) -> dict[str, Any] | None:
+        """MCPツールを呼び出す.
+
+        Args:
+            tool_name: ツール名
+            arguments: ツール引数
+
+        Returns:
+            dict[str, Any] | None: ツール実行結果、失敗時はNone
+        """
+        if not self.session_id:
+            logger.error("MCPセッションが初期化されていません")
+            return None
+
+        return await async_retry(
+            self._do_call_tool,
+            tool_name,
+            arguments,
+            max_retries=MAX_RETRIES,
+            retry_delay=RETRY_DELAY,
+            retry_counter=self._retry_counter,
+            operation_name=f"MCPツール呼び出し ({tool_name})",
+        )
+
+    async def close(self) -> bool:
+        """MCPセッションを終了する.
+
+        Returns:
+            bool: 成功時True、失敗時False
+        """
+        if not self.session_id:
+            return True
+
+        try:
+            async with httpx.AsyncClient(timeout=self.timeout) as client:
+                response = await client.post(
+                    f"{self.endpoint}/close",
+                    headers=self._get_headers(),
+                    json={"sessionId": self.session_id},
+                )
+                response.raise_for_status()
+                logger.info(
+                    "MCPセッション終了成功",
+                    extra={"session_id": self.session_id},
+                )
+                self.session_id = None
+                return True
+        except Exception as e:
+            logger.error(f"MCPセッション終了失敗: {e}")
+            return False
