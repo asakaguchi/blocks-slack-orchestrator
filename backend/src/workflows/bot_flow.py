@@ -5,6 +5,7 @@ Slack → LLM → MCP → 応答の全体フローを統合する。
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 from typing import Any
@@ -96,28 +97,40 @@ class BotWorkflow:
             # 2. MCPツール実行
             tool_results_data = await self._execute_mcp_tools(validated_tool_calls)
 
-            # 2-1. MCPレスポンスの整形
-            # 注: vertex_back_retry_count は初期値0として含める
-            # 後段LLMはこのフィールドを認識できる（初期値0として）
-            formatted_context = format_mcp_results(
-                tool_results_data["results"],
-                mcp_retry_count=tool_results_data["mcp_retry_count"],
-                vertex_front_retry_count=self.vertex_ai_client.front_retry_count,
-                vertex_back_retry_count=0,  # 初期値として0を設定
-            )
+            # 2-1. 後段LLMをリトライ付きで実行し、リトライ回数を把握
+            # 注: リトライ完了後に確定したリトライ回数を含めて context を生成する必要があるため、
+            # ここでまず後段LLMを実行してリトライ回数を確定させる
+            back_retry_count = 0
+            response_text = None
 
-            # 3. 後段LLM：応答生成
-            # context_jsonには vertex_back_retry_count: 0 が含まれる
-            context_json = json.dumps(formatted_context, ensure_ascii=False, indent=2)
-            back_prompt = create_back_prompt(user_message, context_json)
-            response_text = await self.vertex_ai_client.call_back_llm(back_prompt)
+            # 後段LLM呼び出し（リトライ付き）
+            for attempt in range(3):  # MAX_RETRIES + 1
+                try:
+                    # 現時点のリトライ回数を含めて context を生成
+                    formatted_context = format_mcp_results(
+                        tool_results_data["results"],
+                        mcp_retry_count=tool_results_data["mcp_retry_count"],
+                        vertex_front_retry_count=self.vertex_ai_client.front_retry_count,
+                        vertex_back_retry_count=back_retry_count,
+                    )
 
-            # 後段LLMのリトライ回数を実際の値で更新（監視・ログ用）
-            # 注: formatted_context は既にシリアライズ済みなので、
-            # この更新は後段LLMには渡らないが、監視/ログで利用可能
-            formatted_context["summary"]["vertex_back_retry_count"] = (
-                self.vertex_ai_client.back_retry_count
-            )
+                    context_json = json.dumps(formatted_context, ensure_ascii=False, indent=2)
+                    back_prompt = create_back_prompt(user_message, context_json)
+
+                    # リトライなしで後段LLMを呼び出す（リトライは外側で制御）
+                    response_text = await self.vertex_ai_client._do_call_back_llm(back_prompt)
+                    break  # 成功したらループを抜ける
+
+                except Exception as e:
+                    logger.error(f"後段LLM呼び出し失敗 (試行 {attempt + 1}/3): {e}")
+                    if attempt < 2:  # まだリトライ可能
+                        back_retry_count += 1
+                        logger.info(f"リトライします ({attempt + 1}/2)")
+                        await asyncio.sleep(1.0)
+                        continue
+                    # 最終試行でも失敗
+                    response_text = None
+                    break
 
             if not response_text:
                 await self._send_error_response(
