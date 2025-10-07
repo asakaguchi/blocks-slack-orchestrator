@@ -39,7 +39,6 @@ def format_mcp_results(
     tool_results: list[dict[str, Any]],
     mcp_retry_count: int = 0,
     vertex_front_retry_count: int = 0,
-    vertex_back_retry_count: int | None = None,
 ) -> dict[str, Any]:
     """MCPツール実行結果を整形し、context構造を生成する.
 
@@ -47,10 +46,13 @@ def format_mcp_results(
         tool_results: MCPツール実行結果のリスト
         mcp_retry_count: MCPクライアントのリトライ回数
         vertex_front_retry_count: Vertex AI前段LLMのリトライ回数
-        vertex_back_retry_count: Vertex AI後段LLMのリトライ回数（Noneの場合は未確定）
 
     Returns:
         dict[str, Any]: 整形されたcontext構造
+
+    Note:
+        後段LLMのリトライ回数は後段LLM実行後に確定するため、
+        この関数では含めない。呼び出し側で後から追加する。
     """
     formatted_results: list[dict[str, Any]] = []
 
@@ -107,12 +109,7 @@ def format_mcp_results(
 
     return {
         "context": formatted_results,
-        "summary": _create_summary(
-            formatted_results,
-            mcp_retry_count,
-            vertex_front_retry_count,
-            vertex_back_retry_count,
-        ),
+        "summary": _create_summary(formatted_results, mcp_retry_count, vertex_front_retry_count),
     }
 
 
@@ -259,7 +256,6 @@ def _create_summary(
     formatted_results: list[dict[str, Any]],
     mcp_retry_count: int = 0,
     vertex_front_retry_count: int = 0,
-    vertex_back_retry_count: int | None = None,
 ) -> dict[str, Any]:
     """実行結果のサマリーを生成する.
 
@@ -267,10 +263,13 @@ def _create_summary(
         formatted_results: 整形された結果リスト
         mcp_retry_count: MCPクライアントのリトライ回数
         vertex_front_retry_count: Vertex AI前段LLMのリトライ回数
-        vertex_back_retry_count: Vertex AI後段LLMのリトライ回数（Noneの場合は未確定）
 
     Returns:
         dict[str, Any]: サマリー情報
+
+    Note:
+        後段LLMのリトライ回数（vertex_back_retry_count）は含まない。
+        これは後段LLM実行後に呼び出し側で追加される。
     """
     total_tools = len(formatted_results)
     total_errors = sum(1 for r in formatted_results if "error" in r)
@@ -283,7 +282,6 @@ def _create_summary(
         "total_data_items": total_items,
         "mcp_retry_count": mcp_retry_count,
         "vertex_front_retry_count": vertex_front_retry_count,
-        "vertex_back_retry_count": vertex_back_retry_count,
     }
 
     # システムエラーがある場合は追加情報を含める
