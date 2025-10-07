@@ -97,12 +97,12 @@ class BotWorkflow:
             tool_results_data = await self._execute_mcp_tools(validated_tool_calls)
 
             # 2-1. MCPレスポンスの整形
-            # 注: 前段LLMとMCPのリトライ回数、および後段LLMのリトライ回数（初期値0）を含める
+            # 注: 前段LLMとMCPのリトライ回数を含める
+            # 後段LLMのリトライ回数は後段LLM実行後にしか確定しないため、ここでは含めない
             formatted_context = format_mcp_results(
                 tool_results_data["results"],
                 mcp_retry_count=tool_results_data["mcp_retry_count"],
                 vertex_front_retry_count=self.vertex_ai_client.front_retry_count,
-                vertex_back_retry_count=0,  # 後段LLM呼び出し前は0、呼び出し後に実際の値で更新
             )
 
             # 3. 後段LLM：応答生成
@@ -110,7 +110,8 @@ class BotWorkflow:
             back_prompt = create_back_prompt(user_message, context_json)
             response_text = await self.vertex_ai_client.call_back_llm(back_prompt)
 
-            # 後段LLMのリトライ回数を実際の値で更新（監視・ログ用）
+            # 後段LLMのリトライ回数をsummaryに追加（監視・ログ用）
+            # 注: 後段LLM実行後に確定するため、後段LLM自身には渡されない
             formatted_context["summary"]["vertex_back_retry_count"] = (
                 self.vertex_ai_client.back_retry_count
             )
