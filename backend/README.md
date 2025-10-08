@@ -106,17 +106,62 @@ echo -n "your-mcp-bearer-token" | \
 
 ### サービスアカウントのセットアップ
 
-Cloud Runで使用する専用サービスアカウントをセットアップします。
+Cloud RunおよびCloud Buildで使用する専用サービスアカウントをセットアップします。
 
 ```bash
-./setup-service-account.sh blocks-gn-asakaguchi-2nd
+PROJECT_ID="blocks-gn-asakaguchi-2nd"
+SA_EMAIL="slack-bot-mcp-assistant@${PROJECT_ID}.iam.gserviceaccount.com"
+
+# サービスアカウント作成
+gcloud iam service-accounts create slack-bot-mcp-assistant \
+  --display-name="Slack Bot MCP Assistant Service Account" \
+  --project="${PROJECT_ID}"
+
+# Cloud Run実行時に必要な権限
+gcloud projects add-iam-policy-binding "${PROJECT_ID}" \
+  --member="serviceAccount:${SA_EMAIL}" \
+  --role="roles/secretmanager.secretAccessor"
+
+gcloud projects add-iam-policy-binding "${PROJECT_ID}" \
+  --member="serviceAccount:${SA_EMAIL}" \
+  --role="roles/aiplatform.user"
+
+# Cloud Buildデプロイに必要な権限
+gcloud projects add-iam-policy-binding "${PROJECT_ID}" \
+  --member="serviceAccount:${SA_EMAIL}" \
+  --role="roles/logging.logWriter"
+
+gcloud projects add-iam-policy-binding "${PROJECT_ID}" \
+  --member="serviceAccount:${SA_EMAIL}" \
+  --role="roles/storage.objectViewer"
+
+gcloud projects add-iam-policy-binding "${PROJECT_ID}" \
+  --member="serviceAccount:${SA_EMAIL}" \
+  --role="roles/storage.objectCreator"
+
+gcloud projects add-iam-policy-binding "${PROJECT_ID}" \
+  --member="serviceAccount:${SA_EMAIL}" \
+  --role="roles/artifactregistry.writer"
+
+gcloud projects add-iam-policy-binding "${PROJECT_ID}" \
+  --member="serviceAccount:${SA_EMAIL}" \
+  --role="roles/run.admin"
+
+gcloud projects add-iam-policy-binding "${PROJECT_ID}" \
+  --member="serviceAccount:${SA_EMAIL}" \
+  --role="roles/iam.serviceAccountUser"
 ```
 
-このスクリプトは以下を自動的に実行します:
-- サービスアカウント `slack-bot-mcp-assistant@blocks-gn-asakaguchi-2nd.iam.gserviceaccount.com` の作成
-- Secret Manager へのアクセス権限付与 (`roles/secretmanager.secretAccessor`)
-- Vertex AI API の使用権限付与 (`roles/aiplatform.user`)
-- Cloud Logging への書き込み権限付与 (`roles/logging.logWriter`)
+**付与される権限の説明:**
+
+- `roles/secretmanager.secretAccessor` - Secret Managerからシークレット読み取り（Cloud Run実行時）
+- `roles/aiplatform.user` - Vertex AI APIの使用（Cloud Run実行時）
+- `roles/logging.logWriter` - Cloud Loggingへのログ書き込み（Cloud Build実行時）
+- `roles/storage.objectViewer` - GCSからソースコード読み取り（Cloud Build実行時）
+- `roles/storage.objectCreator` - GCSへビルド成果物書き込み（Cloud Build実行時）
+- `roles/artifactregistry.writer` - Artifact RegistryへDockerイメージプッシュ（Cloud Build実行時）
+- `roles/run.admin` - Cloud Runサービスのデプロイ（Cloud Build実行時）
+- `roles/iam.serviceAccountUser` - サービスアカウントの使用（Cloud Build実行時）
 
 ### Cloud Runへのデプロイ
 
