@@ -65,7 +65,7 @@ class BotWorkflow:
                 "メンション処理開始",
                 extra={
                     "channel": channel,
-                    "message": user_message,
+                    "user_message": user_message,
                 },
             )
 
