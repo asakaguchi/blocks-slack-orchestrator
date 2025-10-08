@@ -67,20 +67,51 @@ class MCPClient:
         Returns:
             bool: 成功時True、失敗時False
         """
-        async with httpx.AsyncClient(timeout=self.timeout) as client:
-            response = await client.post(
-                f"{self.endpoint}/initialize",
-                headers=self._get_headers(),
-                json={},
+        try:
+            async with httpx.AsyncClient(timeout=self.timeout) as client:
+                response = await client.post(
+                    f"{self.endpoint}/initialize",
+                    headers=self._get_headers(),
+                    json={},
+                )
+                response.raise_for_status()
+                data = response.json()
+                self.session_id = data.get("sessionId")
+                logger.info(
+                    "MCPセッション初期化成功",
+                    extra={"session_id": self.session_id},
+                )
+                return True
+        except httpx.HTTPStatusError as e:
+            logger.error(
+                f"MCPセッション初期化HTTPエラー: status={e.response.status_code}",
+                extra={
+                    "endpoint": self.endpoint,
+                    "status_code": e.response.status_code,
+                    "response_text": e.response.text[:500],
+                },
             )
-            response.raise_for_status()
-            data = response.json()
-            self.session_id = data.get("sessionId")
-            logger.info(
-                "MCPセッション初期化成功",
-                extra={"session_id": self.session_id},
+            raise
+        except httpx.RequestError as e:
+            logger.error(
+                f"MCPセッション初期化リクエストエラー: {type(e).__name__}",
+                extra={
+                    "endpoint": self.endpoint,
+                    "error_type": type(e).__name__,
+                    "error_detail": str(e),
+                },
             )
-            return True
+            raise
+        except Exception as e:
+            logger.error(
+                f"MCPセッション初期化予期しないエラー: {type(e).__name__}",
+                extra={
+                    "endpoint": self.endpoint,
+                    "error_type": type(e).__name__,
+                    "error_detail": str(e),
+                },
+            )
+            raise
 
     async def initialize(self) -> bool:
         """MCPセッションを初期化する.
