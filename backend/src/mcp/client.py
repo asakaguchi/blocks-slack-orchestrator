@@ -56,7 +56,10 @@ class MCPClient:
         Returns:
             dict[str, str]: HTTPヘッダー
         """
-        headers = {"Content-Type": "application/json"}
+        headers = {
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+        }
         if self.bearer_token:
             headers["Authorization"] = f"Bearer {self.bearer_token}"
         return headers
