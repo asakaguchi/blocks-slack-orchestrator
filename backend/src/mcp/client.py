@@ -43,6 +43,7 @@ class MCPClient:
         self.bearer_token = bearer_token
         self.timeout = timeout
         self.session_id: str | None = None
+        self._request_id_counter = 0
         self._retry_counter = [0]  # リトライ回数を記録（リスト参照渡し用）
 
     @property
@@ -54,33 +55,65 @@ class MCPClient:
         """
         return self._retry_counter[0]
 
-    def _get_headers(self) -> dict[str, str]:
+    def _get_next_request_id(self) -> int:
+        """次のリクエストIDを取得する.
+
+        Returns:
+            int: リクエストID
+        """
+        self._request_id_counter += 1
+        return self._request_id_counter
+
+    def _get_headers(self, include_session: bool = False) -> dict[str, str]:
         """HTTPヘッダーを取得する.
 
-        MCPサーバーはSSEを使用するため、Accept: text/event-streamが必須。
+        MCPサーバーはJSON-RPC over SSEで動作し、以下のヘッダーが必須：
+        - Accept: application/json, text/event-stream（両方必要）
+        - Content-Type: application/json
+
+        Args:
+            include_session: セッションIDヘッダーを含めるか
 
         Returns:
             dict[str, str]: HTTPヘッダー
         """
         headers = {
             "Content-Type": "application/json",
-            "Accept": "text/event-stream",
+            "Accept": "application/json, text/event-stream",
         }
         if self.bearer_token:
             headers["Authorization"] = f"Bearer {self.bearer_token}"
+        if include_session and self.session_id:
+            headers["mcp-session-id"] = self.session_id
         return headers
 
     async def _do_initialize(self) -> bool:
         """MCPセッション初期化の実処理.
 
-        SSEストリームから最初のイベントを受信してsessionIdを取得する。
+        JSON-RPC 2.0形式でinitializeメソッドを呼び出し、
+        SSEストリームからレスポンスを受信してsessionIdを取得する。
 
         Returns:
             bool: 成功時True、失敗時False
         """
         try:
-            headers = self._get_headers()
-            request_url = f"{self.endpoint}/initialize"
+            headers = self._get_headers(include_session=False)
+            request_url = self.endpoint  # /mcp/ または /mcp
+
+            # JSON-RPC 2.0形式のinitializeリクエスト
+            jsonrpc_request = {
+                "jsonrpc": "2.0",
+                "id": self._get_next_request_id(),
+                "method": "initialize",
+                "params": {
+                    "protocolVersion": "2024-11-05",
+                    "capabilities": {},
+                    "clientInfo": {
+                        "name": "slack-bot-mcp-client",
+                        "version": "1.0.0",
+                    },
+                },
+            }
 
             logger.info(
                 "MCPセッション初期化リクエスト送信",
@@ -92,17 +125,31 @@ class MCPClient:
 
             async with httpx.AsyncClient(timeout=self.timeout) as client:
                 async with aconnect_sse(
-                    client, "POST", request_url, headers=headers, content=b"{}"
+                    client,
+                    "POST",
+                    request_url,
+                    headers=headers,
+                    content=json.dumps(jsonrpc_request).encode("utf-8"),
                 ) as event_source:
                     # SSEストリームから最初のイベントを受信
                     async for sse in event_source.aiter_sse():
                         data = json.loads(sse.data)
-                        self.session_id = data.get("sessionId")
-                        logger.info(
-                            "MCPセッション初期化成功",
-                            extra={"session_id": self.session_id},
-                        )
-                        return True
+
+                        # JSON-RPCレスポンスからsessionIdを取得
+                        if "result" in data:
+                            # サーバーがmcp-session-idヘッダーでセッションIDを返す
+                            # または、レスポンスヘッダーから取得する必要がある
+                            response_headers = event_source.response.headers
+                            self.session_id = response_headers.get("mcp-session-id")
+
+                            logger.info(
+                                "MCPセッション初期化成功",
+                                extra={"session_id": self.session_id},
+                            )
+                            return True
+                        elif "error" in data:
+                            logger.error(f"MCPセッション初期化エラー: {data['error']}")
+                            return False
 
                 # ストリームが空の場合
                 logger.error("MCPセッション初期化: SSEストリームが空")
@@ -160,6 +207,8 @@ class MCPClient:
     ) -> dict[str, Any] | None:
         """MCPツール呼び出しの実処理.
 
+        JSON-RPC 2.0形式でtools/callメソッドを呼び出す。
+
         Args:
             tool_name: ツール名
             arguments: ツール引数
@@ -168,28 +217,40 @@ class MCPClient:
             dict[str, Any] | None: ツール実行結果、失敗時はNone
         """
         async with httpx.AsyncClient(timeout=self.timeout) as client:
-            payload = json.dumps({
-                "sessionId": self.session_id,
-                "tool": tool_name,
-                "arguments": arguments,
-            })
+            # JSON-RPC 2.0形式のtools/callリクエスト
+            jsonrpc_request = {
+                "jsonrpc": "2.0",
+                "id": self._get_next_request_id(),
+                "method": "tools/call",
+                "params": {
+                    "name": tool_name,
+                    "arguments": arguments,
+                },
+            }
+
             async with aconnect_sse(
                 client,
                 "POST",
-                f"{self.endpoint}/call_tool",
-                headers=self._get_headers(),
-                content=payload.encode("utf-8"),
+                self.endpoint,
+                headers=self._get_headers(include_session=True),
+                content=json.dumps(jsonrpc_request).encode("utf-8"),
             ) as event_source:
                 # SSEストリームから最初のイベントを受信
                 async for sse in event_source.aiter_sse():
                     data = json.loads(sse.data)
-                    logger.info(
-                        "MCPツール呼び出し成功",
-                        extra={"tool": tool_name, "arguments": arguments},
-                    )
-                    # dataは辞書型であることを想定
-                    result: dict[str, Any] = data if isinstance(data, dict) else {"data": data}
-                    return result
+
+                    # JSON-RPCレスポンス処理
+                    if "result" in data:
+                        logger.info(
+                            "MCPツール呼び出し成功",
+                            extra={"tool": tool_name, "arguments": arguments},
+                        )
+                        # resultフィールドを返す
+                        result: dict[str, Any] = data["result"]
+                        return result
+                    elif "error" in data:
+                        logger.error(f"MCPツール呼び出しエラー: {data['error']}")
+                        return None
 
             # ストリームが空の場合
             logger.error("MCPツール呼び出し: SSEストリームが空")
