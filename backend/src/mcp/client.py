@@ -35,11 +35,13 @@ class MCPClient:
         """初期化.
 
         Args:
-            endpoint: MCPサーバーのエンドポイントURL
+            endpoint: MCPサーバーのエンドポイントURL（/mcp/など、末尾スラッシュ推奨）
             bearer_token: Bearer認証トークン（オプション）
             timeout: タイムアウト時間（秒）
         """
-        self.endpoint = endpoint.rstrip("/")
+        # FastMCPは /mcp/ (末尾スラッシュ付き) を標準とする
+        # 末尾スラッシュがない場合は追加して307リダイレクトを回避
+        self.endpoint = endpoint if endpoint.endswith("/") else endpoint + "/"
         self.bearer_token = bearer_token
         self.timeout = timeout
         self.session_id: str | None = None
@@ -123,9 +125,7 @@ class MCPClient:
                 },
             )
 
-            async with httpx.AsyncClient(
-                timeout=self.timeout, follow_redirects=True
-            ) as client:
+            async with httpx.AsyncClient(timeout=self.timeout) as client:
                 async with aconnect_sse(
                     client,
                     "POST",
@@ -296,9 +296,7 @@ class MCPClient:
             return True
 
         try:
-            async with httpx.AsyncClient(
-                timeout=self.timeout, follow_redirects=True
-            ) as client:
+            async with httpx.AsyncClient(timeout=self.timeout) as client:
                 response = await client.post(
                     f"{self.endpoint}/close",
                     headers=self._get_headers(),
