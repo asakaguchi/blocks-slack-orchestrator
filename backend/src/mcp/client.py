@@ -49,8 +49,8 @@ async def _read_sse_events(response: httpx.Response) -> list[dict[str, Any]]:
     Returns:
         list[dict[str, Any]]: パースされたイベントデータのリスト
     """
-    events = []
-    current_data = []
+    events: list[dict[str, Any]] = []
+    current_data: list[str] = []
 
     async for line_bytes in response.aiter_lines():
         line = line_bytes.strip()
@@ -216,7 +216,8 @@ class MCPClient:
 
                     # JSON-RPCレスポンスからsessionIdを取得
                     if "result" in data:
-                        # サーバーがmcp-session-idヘッダーでセッションIDを返す
+                        # サーバーがmcp-session-idヘッダーで
+                        # セッションIDを返す
                         response_headers = response.headers
                         self.session_id = response_headers.get("mcp-session-id")
 
@@ -276,7 +277,49 @@ class MCPClient:
             retry_counter=self._retry_counter,
             operation_name="MCPセッション初期化",
         )
+
+        if result:
+            # FastMCPサーバーはinitialize後にinitialized通知を期待する
+            await self._send_initialized_notification()
+
         return result if result is not None else False
+
+    async def _send_initialized_notification(self) -> None:
+        """initialized通知を送信する.
+
+        FastMCPサーバーは、initializeの後にinitialized通知を
+        受け取るまで、他のリクエストを受け付けない。
+        """
+        try:
+            # initialized通知（JSON-RPC 2.0 notification形式）
+            notification = {
+                "jsonrpc": "2.0",
+                "method": "notifications/initialized",
+            }
+
+            message_endpoint = self.endpoint.rstrip("/") + "/message"
+
+            async with httpx.AsyncClient(timeout=self.timeout) as client:
+                async with client.stream(
+                    "POST",
+                    message_endpoint,
+                    headers=self._get_headers(include_session=True),
+                    content=json.dumps(notification).encode("utf-8"),
+                ) as response:
+                    response.raise_for_status()
+                    # 通知なのでレスポンスは読み捨てる
+                    await response.aread()
+
+            logger.info("initialized通知送信完了")
+
+        except Exception as e:
+            logger.warning(
+                f"initialized通知送信エラー: {type(e).__name__}",
+                extra={
+                    "error_type": type(e).__name__,
+                    "error_detail": str(e),
+                },
+            )
 
     async def _do_call_tool(
         self,
@@ -286,6 +329,7 @@ class MCPClient:
         """MCPツール呼び出しの実処理.
 
         JSON-RPC 2.0形式でtools/callメソッドを呼び出す。
+        FastMCPサーバーでは、initialize以降のリクエストは /mcp/message エンドポイントを使用する。
 
         Args:
             tool_name: ツール名
@@ -315,11 +359,14 @@ class MCPClient:
                 },
             )
 
+            # FastMCPサーバーは /mcp/message エンドポイントを使用
+            message_endpoint = self.endpoint.rstrip("/") + "/message"
+
             async with httpx.AsyncClient(timeout=self.timeout) as client:
                 # httpx.stream()で直接SSEを受信（Acceptヘッダーを保持）
                 async with client.stream(
                     "POST",
-                    self.endpoint,
+                    message_endpoint,
                     headers=self._get_headers(include_session=True),
                     content=json.dumps(jsonrpc_request).encode("utf-8"),
                 ) as response:

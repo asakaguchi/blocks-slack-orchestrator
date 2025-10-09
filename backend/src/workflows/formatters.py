@@ -6,6 +6,7 @@ MCPから返された生データを後段LLMが扱いやすい形式に整形�
 
 from __future__ import annotations
 
+import json
 import logging
 from typing import Any
 
@@ -121,6 +122,38 @@ def format_mcp_results(
     }
 
 
+def _decode_mcp_response(raw_result: Any) -> Any:
+    """MCPレスポンスをデコードする.
+
+    FastMCP形式のレスポンス（content[0].text にJSON文字列）を
+    実際のデータ構造にパースする。
+
+    Args:
+        raw_result: MCPサーバーからの生レスポンス
+
+    Returns:
+        Any: デコードされたデータ
+    """
+    # FastMCP形式: {"content": [{"type": "text", "text": "{...}"}], "isError": false}
+    if isinstance(raw_result, dict) and "content" in raw_result:
+        content = raw_result.get("content", [])
+        if content and isinstance(content, list) and len(content) > 0:
+            first_content = content[0]
+            if isinstance(first_content, dict) and "text" in first_content:
+                text = first_content["text"]
+                try:
+                    # JSON文字列をパース
+                    return json.loads(text)
+                except json.JSONDecodeError as e:
+                    logger.warning(
+                        f"MCP content.text のJSONパース失敗: {e}",
+                        extra={"text": text[:200]},
+                    )
+                    return raw_result
+    # FastMCP形式でない場合はそのまま返す
+    return raw_result
+
+
 def _format_by_tool(tool_name: str, raw_result: Any) -> Any:
     """ツール名に基づいてレスポンスを整形する.
 
@@ -131,14 +164,17 @@ def _format_by_tool(tool_name: str, raw_result: Any) -> Any:
     Returns:
         Any: 整形されたデータ
     """
+    # まずMCPレスポンスをデコード
+    decoded_result = _decode_mcp_response(raw_result)
+
     if tool_name == "search_blocks":
-        return _format_search_blocks(raw_result)
+        return _format_search_blocks(decoded_result)
     elif tool_name == "list_blocks_in_category":
-        return _format_list_blocks_in_category(raw_result)
+        return _format_list_blocks_in_category(decoded_result)
     elif tool_name == "get_block_details":
-        return _format_get_block_details(raw_result)
+        return _format_get_block_details(decoded_result)
     elif tool_name == "list_categories":
-        return _format_list_categories(raw_result)
+        return _format_list_categories(decoded_result)
     else:
         logger.warning(f"未知のツール名です: {tool_name}")
         return raw_result
@@ -159,12 +195,22 @@ def _format_list_result(
     Returns:
         list[dict[str, Any]]: 整形されたデータ
     """
-    if not isinstance(raw_result, list):
-        logger.warning(f"{tool_name}の結果がlist型ではありません")
+    # FastMCP形式の場合、results フィールドからリストを取得
+    results_list: Any = raw_result
+    if isinstance(raw_result, dict):
+        if "results" in raw_result:
+            results_list = raw_result["results"]
+        elif "tools" in raw_result:  # tools/list の場合
+            results_list = raw_result["tools"]
+        elif "categories" in raw_result:  # list_categories の場合
+            results_list = raw_result["categories"]
+
+    if not isinstance(results_list, list):
+        logger.warning(f"{tool_name}の結果がlist型ではありません: {type(results_list).__name__}")
         return []
 
     fields = EXTRACT_FIELDS.get(tool_name, [])
-    items = raw_result[:max_items] if max_items else raw_result
+    items = results_list[:max_items] if max_items else results_list
 
     formatted = []
     for item in items:
