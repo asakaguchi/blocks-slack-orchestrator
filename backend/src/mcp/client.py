@@ -123,7 +123,9 @@ class MCPClient:
                 },
             )
 
-            async with httpx.AsyncClient(timeout=self.timeout) as client:
+            async with httpx.AsyncClient(
+                timeout=self.timeout, follow_redirects=True
+            ) as client:
                 async with aconnect_sse(
                     client,
                     "POST",
@@ -294,7 +296,9 @@ class MCPClient:
             return True
 
         try:
-            async with httpx.AsyncClient(timeout=self.timeout) as client:
+            async with httpx.AsyncClient(
+                timeout=self.timeout, follow_redirects=True
+            ) as client:
                 response = await client.post(
                     f"{self.endpoint}/close",
                     headers=self._get_headers(),
