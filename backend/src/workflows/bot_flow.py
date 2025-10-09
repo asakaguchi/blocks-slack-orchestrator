@@ -73,6 +73,11 @@ class BotWorkflow:
             front_prompt = create_front_prompt(user_message)
             tool_plan = await self.vertex_ai_client.call_front_llm(front_prompt)
 
+            logger.info(
+                "前段LLM応答",
+                extra={"tool_plan": tool_plan},
+            )
+
             if not tool_plan:
                 await self._send_error_response(
                     channel,
