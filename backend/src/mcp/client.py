@@ -306,6 +306,15 @@ class MCPClient:
                 },
             }
 
+            logger.info(
+                "MCPツール呼び出しリクエスト送信",
+                extra={
+                    "tool": tool_name,
+                    "arguments": arguments,
+                    "request": jsonrpc_request,
+                },
+            )
+
             async with httpx.AsyncClient(timeout=self.timeout) as client:
                 # httpx.stream()で直接SSEを受信（Acceptヘッダーを保持）
                 async with client.stream(
@@ -384,26 +393,17 @@ class MCPClient:
     async def close(self) -> bool:
         """MCPセッションを終了する.
 
+        現在のMCP実装ではcloseメソッドは不要のため、セッションIDをクリアするのみ。
+
         Returns:
             bool: 成功時True、失敗時False
         """
         if not self.session_id:
             return True
 
-        try:
-            async with httpx.AsyncClient(timeout=self.timeout) as client:
-                response = await client.post(
-                    f"{self.endpoint}/close",
-                    headers=self._get_headers(),
-                    json={"sessionId": self.session_id},
-                )
-                response.raise_for_status()
-                logger.info(
-                    "MCPセッション終了成功",
-                    extra={"session_id": self.session_id},
-                )
-                self.session_id = None
-                return True
-        except Exception as e:
-            logger.error(f"MCPセッション終了失敗: {e}")
-            return False
+        logger.info(
+            "MCPセッション終了",
+            extra={"session_id": self.session_id},
+        )
+        self.session_id = None
+        return True
