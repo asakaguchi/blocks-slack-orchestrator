@@ -1,8 +1,7 @@
 """MCPクライアントモジュール.
 
 MCP ServerへHTTP APIでアクセスし、ツール呼び出しを行う。
-MCPサーバーはServer-Sent Events (SSE)を使用するため、
-Accept: text/event-streamヘッダーが必須。
+MCPサーバーはJSON-RPC 2.0 over Server-Sent Events (SSE)で動作する。
 """
 
 from __future__ import annotations
@@ -12,7 +11,6 @@ import logging
 from typing import Any
 
 import httpx
-from httpx_sse import aconnect_sse
 
 from src.utils.retry import async_retry
 
@@ -21,6 +19,77 @@ logger = logging.getLogger(__name__)
 # リトライ設定
 MAX_RETRIES = 2
 RETRY_DELAY = 1.0  # 秒
+
+
+def _parse_sse_line(line: str) -> tuple[str | None, str | None]:
+    """SSE行をパースする.
+
+    Args:
+        line: SSE行（例: "data: {...}"）
+
+    Returns:
+        tuple[str | None, str | None]: (フィールド名, 値)
+    """
+    if not line or line.startswith(":"):
+        return None, None
+
+    if ":" in line:
+        field, _, value = line.partition(":")
+        # 値の先頭スペースを削除
+        return field, value.lstrip()
+    return line, ""
+
+
+async def _read_sse_events(response: httpx.Response) -> list[dict[str, Any]]:
+    """SSEストリームからイベントを読み取る.
+
+    Args:
+        response: HTTPレスポンス
+
+    Returns:
+        list[dict[str, Any]]: パースされたイベントデータのリスト
+    """
+    events = []
+    current_data = []
+
+    async for line_bytes in response.aiter_lines():
+        line = line_bytes.strip()
+
+        # 空行はイベント区切り
+        if not line:
+            if current_data:
+                # data行を結合してJSONパース
+                data_str = "\n".join(current_data)
+                try:
+                    event_data = json.loads(data_str)
+                    events.append(event_data)
+                except json.JSONDecodeError as e:
+                    logger.warning(
+                        f"SSE JSONパースエラー: {e}",
+                        extra={"data": data_str},
+                    )
+                current_data = []
+            continue
+
+        field, value = _parse_sse_line(line)
+
+        # dataフィールドを蓄積
+        if field == "data" and value is not None:
+            current_data.append(value)
+
+    # 最後のイベントを処理
+    if current_data:
+        data_str = "\n".join(current_data)
+        try:
+            event_data = json.loads(data_str)
+            events.append(event_data)
+        except json.JSONDecodeError as e:
+            logger.warning(
+                f"SSE JSONパースエラー（最終行）: {e}",
+                extra={"data": data_str},
+            )
+
+    return events
 
 
 class MCPClient:
@@ -100,7 +169,7 @@ class MCPClient:
         """
         try:
             headers = self._get_headers(include_session=False)
-            request_url = self.endpoint  # /mcp/ または /mcp
+            request_url = self.endpoint  # /mcp/
 
             # JSON-RPC 2.0形式のinitializeリクエスト
             jsonrpc_request = {
@@ -126,36 +195,43 @@ class MCPClient:
             )
 
             async with httpx.AsyncClient(timeout=self.timeout) as client:
-                async with aconnect_sse(
-                    client,
+                # httpx.stream()で直接SSEを受信（Acceptヘッダーを保持）
+                async with client.stream(
                     "POST",
                     request_url,
                     headers=headers,
                     content=json.dumps(jsonrpc_request).encode("utf-8"),
-                ) as event_source:
-                    # SSEストリームから最初のイベントを受信
-                    async for sse in event_source.aiter_sse():
-                        data = json.loads(sse.data)
+                ) as response:
+                    response.raise_for_status()
 
-                        # JSON-RPCレスポンスからsessionIdを取得
-                        if "result" in data:
-                            # サーバーがmcp-session-idヘッダーでセッションIDを返す
-                            # または、レスポンスヘッダーから取得する必要がある
-                            response_headers = event_source.response.headers
-                            self.session_id = response_headers.get("mcp-session-id")
+                    # SSEイベントを読み取り
+                    events = await _read_sse_events(response)
 
-                            logger.info(
-                                "MCPセッション初期化成功",
-                                extra={"session_id": self.session_id},
-                            )
-                            return True
-                        elif "error" in data:
-                            logger.error(f"MCPセッション初期化エラー: {data['error']}")
-                            return False
+                    if not events:
+                        logger.error("MCPセッション初期化: SSEストリームが空")
+                        return False
 
-                # ストリームが空の場合
-                logger.error("MCPセッション初期化: SSEストリームが空")
-                return False
+                    # 最初のイベントを処理
+                    data = events[0]
+
+                    # JSON-RPCレスポンスからsessionIdを取得
+                    if "result" in data:
+                        # サーバーがmcp-session-idヘッダーでセッションIDを返す
+                        response_headers = response.headers
+                        self.session_id = response_headers.get("mcp-session-id")
+
+                        logger.info(
+                            "MCPセッション初期化成功",
+                            extra={"session_id": self.session_id},
+                        )
+                        return True
+                    elif "error" in data:
+                        logger.error(f"MCPセッション初期化エラー: {data['error']}")
+                        return False
+
+                    logger.error(f"MCPセッション初期化: 不正なレスポンス形式: {data}")
+                    return False
+
         except httpx.HTTPStatusError as e:
             logger.error(
                 f"MCPセッション初期化HTTPエラー: status={e.response.status_code}",
@@ -218,7 +294,7 @@ class MCPClient:
         Returns:
             dict[str, Any] | None: ツール実行結果、失敗時はNone
         """
-        async with httpx.AsyncClient(timeout=self.timeout) as client:
+        try:
             # JSON-RPC 2.0形式のtools/callリクエスト
             jsonrpc_request = {
                 "jsonrpc": "2.0",
@@ -230,16 +306,25 @@ class MCPClient:
                 },
             }
 
-            async with aconnect_sse(
-                client,
-                "POST",
-                self.endpoint,
-                headers=self._get_headers(include_session=True),
-                content=json.dumps(jsonrpc_request).encode("utf-8"),
-            ) as event_source:
-                # SSEストリームから最初のイベントを受信
-                async for sse in event_source.aiter_sse():
-                    data = json.loads(sse.data)
+            async with httpx.AsyncClient(timeout=self.timeout) as client:
+                # httpx.stream()で直接SSEを受信（Acceptヘッダーを保持）
+                async with client.stream(
+                    "POST",
+                    self.endpoint,
+                    headers=self._get_headers(include_session=True),
+                    content=json.dumps(jsonrpc_request).encode("utf-8"),
+                ) as response:
+                    response.raise_for_status()
+
+                    # SSEイベントを読み取り
+                    events = await _read_sse_events(response)
+
+                    if not events:
+                        logger.error("MCPツール呼び出し: SSEストリームが空")
+                        return None
+
+                    # 最初のイベントを処理
+                    data = events[0]
 
                     # JSON-RPCレスポンス処理
                     if "result" in data:
@@ -254,8 +339,18 @@ class MCPClient:
                         logger.error(f"MCPツール呼び出しエラー: {data['error']}")
                         return None
 
-            # ストリームが空の場合
-            logger.error("MCPツール呼び出し: SSEストリームが空")
+                    logger.error(f"MCPツール呼び出し: 不正なレスポンス形式: {data}")
+                    return None
+
+        except Exception as e:
+            logger.error(
+                f"MCPツール呼び出し予期しないエラー: {type(e).__name__}",
+                extra={
+                    "tool": tool_name,
+                    "error_type": type(e).__name__,
+                    "error_detail": str(e),
+                },
+            )
             return None
 
     async def call_tool(
