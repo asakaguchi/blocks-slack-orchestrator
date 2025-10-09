@@ -71,10 +71,21 @@ class MCPClient:
             bool: 成功時True、失敗時False
         """
         try:
+            headers = self._get_headers()
+            request_url = f"{self.endpoint}/initialize"
+
+            logger.info(
+                "MCPセッション初期化リクエスト送信",
+                extra={
+                    "url": request_url,
+                    "headers": {k: v for k, v in headers.items() if k != "Authorization"},
+                },
+            )
+
             async with httpx.AsyncClient(timeout=self.timeout) as client:
                 response = await client.post(
-                    f"{self.endpoint}/initialize",
-                    headers=self._get_headers(),
+                    request_url,
+                    headers=headers,
                     json={},
                 )
                 response.raise_for_status()
