@@ -1,14 +1,18 @@
 """MCPクライアントモジュール.
 
 MCP ServerへHTTP APIでアクセスし、ツール呼び出しを行う。
+MCPサーバーはServer-Sent Events (SSE)を使用するため、
+Accept: text/event-streamヘッダーが必須。
 """
 
 from __future__ import annotations
 
+import json
 import logging
 from typing import Any
 
 import httpx
+from httpx_sse import aconnect_sse
 
 from src.utils.retry import async_retry
 
@@ -53,12 +57,14 @@ class MCPClient:
     def _get_headers(self) -> dict[str, str]:
         """HTTPヘッダーを取得する.
 
+        MCPサーバーはSSEを使用するため、Accept: text/event-streamが必須。
+
         Returns:
             dict[str, str]: HTTPヘッダー
         """
         headers = {
             "Content-Type": "application/json",
-            "Accept": "application/json",
+            "Accept": "text/event-stream",
         }
         if self.bearer_token:
             headers["Authorization"] = f"Bearer {self.bearer_token}"
@@ -66,6 +72,8 @@ class MCPClient:
 
     async def _do_initialize(self) -> bool:
         """MCPセッション初期化の実処理.
+
+        SSEストリームから最初のイベントを受信してsessionIdを取得する。
 
         Returns:
             bool: 成功時True、失敗時False
@@ -83,19 +91,22 @@ class MCPClient:
             )
 
             async with httpx.AsyncClient(timeout=self.timeout) as client:
-                response = await client.post(
-                    request_url,
-                    headers=headers,
-                    json={},
-                )
-                response.raise_for_status()
-                data = response.json()
-                self.session_id = data.get("sessionId")
-                logger.info(
-                    "MCPセッション初期化成功",
-                    extra={"session_id": self.session_id},
-                )
-                return True
+                async with aconnect_sse(
+                    client, "POST", request_url, headers=headers, json={}
+                ) as event_source:
+                    # SSEストリームから最初のイベントを受信
+                    async for sse in event_source.aiter_sse():
+                        data = json.loads(sse.data)
+                        self.session_id = data.get("sessionId")
+                        logger.info(
+                            "MCPセッション初期化成功",
+                            extra={"session_id": self.session_id},
+                        )
+                        return True
+
+                # ストリームが空の場合
+                logger.error("MCPセッション初期化: SSEストリームが空")
+                return False
         except httpx.HTTPStatusError as e:
             logger.error(
                 f"MCPセッション初期化HTTPエラー: status={e.response.status_code}",
@@ -157,7 +168,9 @@ class MCPClient:
             dict[str, Any] | None: ツール実行結果、失敗時はNone
         """
         async with httpx.AsyncClient(timeout=self.timeout) as client:
-            response = await client.post(
+            async with aconnect_sse(
+                client,
+                "POST",
                 f"{self.endpoint}/call_tool",
                 headers=self._get_headers(),
                 json={
@@ -165,16 +178,21 @@ class MCPClient:
                     "tool": tool_name,
                     "arguments": arguments,
                 },
-            )
-            response.raise_for_status()
-            data = response.json()
-            logger.info(
-                "MCPツール呼び出し成功",
-                extra={"tool": tool_name, "arguments": arguments},
-            )
-            # dataは辞書型であることを想定
-            result: dict[str, Any] = data if isinstance(data, dict) else {"data": data}
-            return result
+            ) as event_source:
+                # SSEストリームから最初のイベントを受信
+                async for sse in event_source.aiter_sse():
+                    data = json.loads(sse.data)
+                    logger.info(
+                        "MCPツール呼び出し成功",
+                        extra={"tool": tool_name, "arguments": arguments},
+                    )
+                    # dataは辞書型であることを想定
+                    result: dict[str, Any] = data if isinstance(data, dict) else {"data": data}
+                    return result
+
+            # ストリームが空の場合
+            logger.error("MCPツール呼び出し: SSEストリームが空")
+            return None
 
     async def call_tool(
         self,
