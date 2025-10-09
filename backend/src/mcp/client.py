@@ -92,7 +92,7 @@ class MCPClient:
 
             async with httpx.AsyncClient(timeout=self.timeout) as client:
                 async with aconnect_sse(
-                    client, "POST", request_url, headers=headers, json={}
+                    client, "POST", request_url, headers=headers, content=b"{}"
                 ) as event_source:
                     # SSEストリームから最初のイベントを受信
                     async for sse in event_source.aiter_sse():
@@ -168,16 +168,17 @@ class MCPClient:
             dict[str, Any] | None: ツール実行結果、失敗時はNone
         """
         async with httpx.AsyncClient(timeout=self.timeout) as client:
+            payload = json.dumps({
+                "sessionId": self.session_id,
+                "tool": tool_name,
+                "arguments": arguments,
+            })
             async with aconnect_sse(
                 client,
                 "POST",
                 f"{self.endpoint}/call_tool",
                 headers=self._get_headers(),
-                json={
-                    "sessionId": self.session_id,
-                    "tool": tool_name,
-                    "arguments": arguments,
-                },
+                content=payload.encode("utf-8"),
             ) as event_source:
                 # SSEストリームから最初のイベントを受信
                 async for sse in event_source.aiter_sse():
