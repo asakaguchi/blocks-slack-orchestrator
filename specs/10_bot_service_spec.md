@@ -81,9 +81,21 @@ POST /mcp/
 ```
 レスポンスヘッダー `mcp-session-id` からセッションIDを取得します。
 
+### 初期化完了通知
+FastMCPサーバーは初期化後に `notifications/initialized` 通知を要求します:
+```json
+POST /mcp/message
+Headers: mcp-session-id: <session_id>
+{
+  "jsonrpc": "2.0",
+  "method": "notifications/initialized"
+}
+```
+この通知を送信するまで、他のリクエストは受け付けられません。
+
 ### ツール呼び出し
 ```json
-POST /mcp/
+POST /mcp/message
 Headers: mcp-session-id: <session_id>
 {
   "jsonrpc": "2.0",
@@ -108,6 +120,21 @@ data: {"jsonrpc":"2.0","id":1,"result":{...}}
 ```
 data: {"jsonrpc":"2.0","id":1,"error":{"code":-32600,"message":"..."}}
 ```
+
+
+FastMCPは `tools/call` のレスポンスを以下の形式でラップします:
+```json
+{
+  "content": [
+    {
+      "type": "text",
+      "text": "{\"results\": [...実際のデータ...]}"
+    }
+  ],
+  "isError": false
+}
+```
+クライアント側では `content[0].text` からJSON文字列をパースし、`results` フィールドを抽出する必要があります。
 
 ### ツールアクセス制御
 | ツール名 | 用途 | 主パラメータ |
