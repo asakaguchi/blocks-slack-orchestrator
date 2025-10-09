@@ -38,10 +38,16 @@ Slack App → Cloud Run Bot Service → Vertex AI LLM (前段)
 2. Bot Service:
    1. 入力正規化・文脈保持（必要なら会話履歴管理）
    2. Vertex AI（前段）にプロンプト送信 → MCP ツール呼び出し指示(JSON)
-   3. 指示を検証 → MCP に対して `initialize` → `call_tool` 実行
+   3. 指示を検証 → MCP に対してJSON-RPC 2.0形式で `initialize`メソッド呼び出し → `tools/call`メソッド実行
    4. MCP 結果を整形 → Vertex AI（後段）に渡して最終応答生成
    5. Slack へ返信（Block Kit or プレーンテキスト）
 3. ログ・メトリクスを Cloud Logging / Error Reporting に送信
+
+### MCP通信詳細
+- プロトコル: JSON-RPC 2.0 over Server-Sent Events (SSE)
+- エンドポイント: `POST /mcp/`（単一エンドポイント）
+- 必須ヘッダー: `Content-Type: application/json`, `Accept: application/json, text/event-stream`
+- セッション管理: 初期化後のリクエストには `mcp-session-id` ヘッダーを含める
 
 ## 非機能要件
 - **応答時間**: 10 秒以内（必要に応じて Slack の delayed response を利用）

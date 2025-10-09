@@ -44,9 +44,70 @@ Slack からのリクエストを受け、Vertex AI と MCP サーバーを仲�
   - MCP レスポンスがエラーを含む場合は、そのエラー要約を `context` に含めた上で後段 LLM に渡し、ユーザーに状況を説明させる
 
 ## 4. MCP 呼び出し仕様
-- `POST /mcp/initialize` → セッション ID 取得
-- `POST /mcp/call_tool` → 指定ツール実行
-- `POST /mcp/close` → セッション終了
+
+### プロトコル
+MCP サーバーは **JSON-RPC 2.0 over Server-Sent Events (SSE)** で動作します。
+
+### エンドポイント
+すべてのリクエストは `POST /mcp/`（または `/mcp`）に送信します。
+- `/mcp/initialize` や `/mcp/call_tool` などの個別パスは存在しません
+- JSON-RPC の `method` フィールドで操作を指定します
+
+### 必須ヘッダー
+```
+Content-Type: application/json
+Accept: application/json, text/event-stream
+Authorization: Bearer <token>（オプション、MCP_BEARER_TOKENが設定されている場合）
+```
+- `Accept` ヘッダーには **両方** の値が必要です（どちらか一方だけだと 406 Not Acceptable）
+- 初回リクエスト以降は `mcp-session-id: <session_id>` ヘッダーが必須
+
+### セッション初期化
+```json
+POST /mcp/
+{
+  "jsonrpc": "2.0",
+  "id": 1,
+  "method": "initialize",
+  "params": {
+    "protocolVersion": "2024-11-05",
+    "capabilities": {},
+    "clientInfo": {
+      "name": "slack-bot-mcp-client",
+      "version": "1.0.0"
+    }
+  }
+}
+```
+レスポンスヘッダー `mcp-session-id` からセッションIDを取得します。
+
+### ツール呼び出し
+```json
+POST /mcp/
+Headers: mcp-session-id: <session_id>
+{
+  "jsonrpc": "2.0",
+  "id": 2,
+  "method": "tools/call",
+  "params": {
+    "name": "search_blocks",
+    "arguments": {
+      "query": "BigQuery",
+      "category": null
+    }
+  }
+}
+```
+
+### レスポンス形式
+SSE ストリームで JSON-RPC レスポンスが返されます：
+```
+data: {"jsonrpc":"2.0","id":1,"result":{...}}
+```
+または
+```
+data: {"jsonrpc":"2.0","id":1,"error":{"code":-32600,"message":"..."}}
+```
 
 ### ツールアクセス制御
 | ツール名 | 用途 | 主パラメータ |
