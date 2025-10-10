@@ -23,6 +23,7 @@ FRONT_PROMPT_TEMPLATE = """あなたは Slack ボットのオーケストレー�
 - 必要なツールのみを呼び出すこと
 - 引数は JSON 形式で指定すること
 - 実行不要の場合は空配列を返すこと
+- ブロックの詳細・プロパティ・設定項目を尋ねられた場合は、該当ブロックの identifier を特定するために `search_blocks` を使い、続けて `get_block_details` を呼び出して詳細情報を取得すること
 
 会話履歴: {history}
 ユーザー発話: {user_message}

@@ -33,6 +33,7 @@ EXTRACT_FIELDS = {
         "properties_count",
         "usage_examples",
         "sections",
+        "full_content",
     ],
     "list_categories": ["name", "description"],
 }
