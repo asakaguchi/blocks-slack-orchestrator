@@ -23,6 +23,8 @@ from src.workflows.validators import (
 
 logger = logging.getLogger(__name__)
 
+DETAIL_FANOUT_LIMIT = 1
+
 
 class BotWorkflow:
     """Botワークフロークラス."""
@@ -230,6 +232,8 @@ class BotWorkflow:
                     extra={"arguments": arguments},
                 )
 
+                searched_identifiers: set[str] = set()
+
                 result = await self.mcp_client.call_tool(tool_name, arguments)
                 if result:
                     results.append(
@@ -239,6 +243,41 @@ class BotWorkflow:
                             "result": result,
                         }
                     )
+                    # search_blocksの結果から不足する詳細情報を補完
+                    if tool_name == "search_blocks":
+                        identifiers = _extract_identifiers_from_search_result(result)
+                        for identifier in identifiers:
+                            if len(searched_identifiers) >= DETAIL_FANOUT_LIMIT:
+                                break
+                            if not identifier or identifier in searched_identifiers:
+                                continue
+
+                            detail_args = {"identifier": identifier}
+                            logger.info(
+                                "search結果に基づきget_block_detailsを自動実行します",
+                                extra={"identifier": identifier},
+                            )
+                            detail_result = await self.mcp_client.call_tool(
+                                "get_block_details",
+                                detail_args,
+                            )
+                            if detail_result:
+                                results.append(
+                                    {
+                                        "tool": "get_block_details",
+                                        "arguments": detail_args,
+                                        "result": detail_result,
+                                    }
+                                )
+                            else:
+                                results.append(
+                                    {
+                                        "tool": "get_block_details",
+                                        "arguments": detail_args,
+                                        "error": "ツール実行に失敗しました",
+                                    }
+                                )
+                            searched_identifiers.add(identifier)
                 else:
                     results.append(
                         {
@@ -271,3 +310,35 @@ class BotWorkflow:
             error_message,
             thread_ts,
         )
+
+
+def _extract_identifiers_from_search_result(raw_result: dict[str, Any]) -> list[str]:
+    """search_blocksツールの結果からブロック識別子を抽出する."""
+
+    if not isinstance(raw_result, dict):
+        return []
+
+    content = raw_result.get("content")
+    if isinstance(content, list) and content and isinstance(content[0], dict):
+        text = content[0].get("text")
+        if isinstance(text, str):
+            try:
+                decoded = json.loads(text)
+            except json.JSONDecodeError:
+                logger.warning("search_blocks結果のJSONパースに失敗しました")
+                decoded = None
+            if isinstance(decoded, dict):
+                raw_result = decoded
+
+    results = raw_result.get("results") if isinstance(raw_result, dict) else None
+    if not isinstance(results, list):
+        return []
+
+    identifiers: list[str] = []
+    for item in results:
+        if isinstance(item, dict):
+            identifier = item.get("identifier")
+            if isinstance(identifier, str) and identifier:
+                identifiers.append(identifier)
+
+    return identifiers
