@@ -6,6 +6,7 @@ Slack Events APIを受け付け、LLM + MCPで応答を生成する。
 from __future__ import annotations
 
 import logging
+from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from typing import Any
 
@@ -33,7 +34,7 @@ signature_verifier: SlackSignatureVerifier | None = None
 
 
 @asynccontextmanager
-async def lifespan(app: FastAPI):  # noqa: ARG001
+async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:  # noqa: ARG001
     """アプリケーションライフサイクル管理."""
     # 型ヒント用の戻り値アノテーションを追加する必要がないため、明示的なyieldを使用
     global slack_client, signature_verifier

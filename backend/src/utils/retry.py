@@ -23,7 +23,7 @@ async def async_retry(
     retry_counter: list[int] | None = None,
     operation_name: str = "操作",
     **kwargs: Any,
-) -> T | None:
+) -> Any:
     """非同期関数をリトライ機能付きで実行する.
 
     Args:
@@ -43,7 +43,9 @@ async def async_retry(
             result = await func(*args, **kwargs)
             return result
         except Exception as e:
-            logger.error(f"{operation_name}失敗 (試行 {attempt + 1}/{max_retries + 1}): {e}")
+            logger.error(
+                f"{operation_name}失敗 (試行 {attempt + 1}/{max_retries + 1}): {e}"
+            )
             if attempt < max_retries:
                 if retry_counter is not None:
                     retry_counter[0] += 1

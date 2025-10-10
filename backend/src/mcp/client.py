@@ -270,7 +270,7 @@ class MCPClient:
         Returns:
             bool: 成功時True、失敗時False
         """
-        result = await async_retry(
+        result: bool | None = await async_retry(
             self._do_initialize,
             max_retries=MAX_RETRIES,
             retry_delay=RETRY_DELAY,
@@ -427,7 +427,7 @@ class MCPClient:
             logger.error("MCPセッションが初期化されていません")
             return None
 
-        return await async_retry(
+        result: dict[str, Any] | None = await async_retry(
             self._do_call_tool,
             tool_name,
             arguments,
@@ -436,6 +436,7 @@ class MCPClient:
             retry_counter=self._retry_counter,
             operation_name=f"MCPツール呼び出し ({tool_name})",
         )
+        return result
 
     async def close(self) -> bool:
         """MCPセッションを終了する.

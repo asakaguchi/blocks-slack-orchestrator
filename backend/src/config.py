@@ -86,4 +86,4 @@ def get_settings() -> Settings:
     Returns:
         Settings: アプリケーション設定
     """
-    return Settings()
+    return Settings()  # type: ignore[call-arg]

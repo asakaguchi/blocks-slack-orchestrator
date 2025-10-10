@@ -73,3 +73,13 @@ ignore_missing_imports = true
 [[tool.mypy.overrides]]
 module = ["dotenv", "dotenv.*"]
 ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
+module = ["pydantic_settings"]
+# Pydantic Settingsは環境変数から自動的に値を読み込むため、
+# 引数なしで初期化できる
+warn_return_any = false
+
+[[tool.mypy.overrides]]
+module = ["google.cloud.logging", "google.cloud.logging.*"]
+ignore_missing_imports = true

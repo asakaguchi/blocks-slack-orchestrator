@@ -125,7 +125,7 @@ class VertexAIClient:
         Returns:
             dict[str, Any] | None: LLMレスポンス（JSON）、失敗時はNone
         """
-        return await async_retry(
+        result: dict[str, Any] | None = await async_retry(
             self._do_call_front_llm,
             prompt,
             max_retries=MAX_RETRIES,
@@ -133,6 +133,7 @@ class VertexAIClient:
             retry_counter=self._front_retry_counter,
             operation_name="前段LLM呼び出し",
         )
+        return result
 
     async def _do_call_back_llm(self, prompt: str) -> str:
         """後段LLM呼び出しの実処理.
@@ -173,7 +174,7 @@ class VertexAIClient:
         Returns:
             str | None: LLMレスポンス（テキスト）、失敗時はNone
         """
-        return await async_retry(
+        result: str | None = await async_retry(
             self._do_call_back_llm,
             prompt,
             max_retries=MAX_RETRIES,
@@ -181,6 +182,7 @@ class VertexAIClient:
             retry_counter=self._back_retry_counter,
             operation_name="後段LLM呼び出し",
         )
+        return result
 
     async def call_back_llm_without_retry(self, prompt: str, current_retry_count: int = 0) -> str:
         """後段LLM（応答生成）をリトライなしで呼び出す.

@@ -30,8 +30,8 @@ def setup_logging(log_level: str = "INFO") -> None:
 
     # Cloud Run環境ではGoogle Cloud Loggingを使用
     try:
-        client = cloud_logging.Client()
-        client.setup_logging(log_level=numeric_level)
+        client = cloud_logging.Client()  # type: ignore[no-untyped-call]
+        client.setup_logging(log_level=numeric_level)  # type: ignore[no-untyped-call]
         logging.info("Google Cloud Logging設定完了")
     except Exception:
         # ローカル開発環境ではコンソールハンドラーを使用
