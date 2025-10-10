@@ -9,12 +9,15 @@ Slack ボットが Vertex AI LLM を利用して、ユーザー入力から適�
    ↓
 [前段 LLM: ツール計画]
    ↓ (tool_calls JSON)
-[MCP 実行]
+[MCP 実行] → search_blocks実行時は自動的にget_block_detailsも実行
    ↓ (整形レスポンス)
 [後段 LLM: 応答生成]
    ↓
 [Slack 返信]
 ```
+
+**注**: search_blocksが実行された場合、ワークフロー層で自動的に最初の結果に対して
+get_block_detailsを呼び出し、詳細情報を補完します（DETAIL_FANOUT_LIMIT=1）。
 
 ## 3. 前段 LLM プロンプト設計
 ### 入力テンプレート案
@@ -52,11 +55,15 @@ Slack ボットが Vertex AI LLM を利用して、ユーザー入力から適�
 
 ## 4. MCP レスポンス整形ポリシー
 - `search_blocks` → `[{identifier, title, category, overview}]` の上位 5 件に絞る
-- `get_block_details` → 重要フィールド（overview, properties_count, sections など）を抜粋
+- `get_block_details` → 以下のフィールドを抽出:
+  - 基本情報: `identifier`, `title`, `category`, `overview`
+  - プロパティ情報: `properties`, `properties_count`, `usage_examples`
+  - その他: `sections`, `full_content`
 - `list_blocks_in_category` → 10 件まで表示
 - `list_categories` → 全件
 - 各結果を `context` 配列にまとめ、ツール名・引数・データ件数・エラー要約を保持した JSON を生成
 - `context.summary` にツール実行数・エラー数・リトライ回数を集約し、後段 LLM や監視で利用できるようにする
+- **自動補完**: `search_blocks` 実行時、最初の結果に対して自動的に `get_block_details` を呼び出し、詳細情報を補完する（上限: DETAIL_FANOUT_LIMIT=1）
 
 ## 5. 後段 LLM プロンプト設計
 ### 入力テンプレート案
